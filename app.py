@@ -31,7 +31,7 @@ CHUNK_SIZE = 800          # characters per chunk
 CHUNK_OVERLAP = 100       # characters shared between neighbouring chunks
 TOP_K = 4                 # how many chunks to retrieve for each question
 EMBEDDING_MODEL = "all-MiniLM-L6-v2"   # small and fast: fits in 1 GB RAM
-GROQ_MODEL = "llama-3.1-8b-instant"
+GROQ_MODEL = "openai/gpt-oss-20b"
 TEMPERATURE = 0.1         # low = factual, less "creative"
 
 NOT_FOUND_MESSAGE = "I could not find this information in the uploaded document."
