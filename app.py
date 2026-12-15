@@ -31,7 +31,9 @@ CHUNK_SIZE = 800          # characters per chunk
 CHUNK_OVERLAP = 100       # characters shared between neighbouring chunks
 TOP_K = 4                 # how many chunks to retrieve for each question
 EMBEDDING_MODEL = "all-MiniLM-L6-v2"   # small and fast: fits in 1 GB RAM
-GROQ_MODEL = "openai/gpt-oss-20b"
+# Models the user can choose from in the sidebar. If Groq retires one, just edit this list.
+GROQ_MODELS = ["openai/gpt-oss-20b", "openai/gpt-oss-120b"]
+AUTO_OPTION = "Auto (try the next model if one fails)"
 TEMPERATURE = 0.1         # low = factual, less "creative"
 
 NOT_FOUND_MESSAGE = "I could not find this information in the uploaded document."
@@ -152,21 +154,36 @@ def retrieve_chunks(question: str, index, chunks, k: int = TOP_K):
     return results
 
 
-def ask_groq(api_key: str, question: str, retrieved):
-    """Send the retrieved chunks + question to Groq and return the answer text."""
+def ask_groq(api_key: str, question: str, retrieved, model_choice: str = AUTO_OPTION):
+    """Send the retrieved chunks + question to Groq.
+
+    Returns (answer_text, model_that_answered).
+    With "Auto" every model is tried in order; otherwise only the chosen one is used.
+    """
     context = "\n\n".join(item["text"] for item in retrieved)
     user_message = f"CONTEXT:\n{context}\n\nQUESTION: {question}"
 
     client = Groq(api_key=api_key)
-    response = client.chat.completions.create(
-        model=GROQ_MODEL,
-        temperature=TEMPERATURE,
-        messages=[
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": user_message},
-        ],
-    )
-    return response.choices[0].message.content
+    models_to_try = GROQ_MODELS if model_choice == AUTO_OPTION else [model_choice]
+
+    last_error = None
+    for model_name in models_to_try:
+        try:
+            response = client.chat.completions.create(
+                model=model_name,
+                temperature=TEMPERATURE,
+                messages=[
+                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "user", "content": user_message},
+                ],
+            )
+            text = response.choices[0].message.content
+            if text:                      # real answer -> stop here
+                return text, model_name
+        except Exception as error:        # this model failed -> try the next one
+            last_error = error
+
+    raise RuntimeError(f"Model failed ({models_to_try[-1]}): {last_error}")
 
 
 def show_chunks_expander(retrieved):
@@ -201,6 +218,13 @@ with st.sidebar:
     else:
         api_key = st.text_input("GROQ_API_KEY", type="password",
                                 help="Get a free key at console.groq.com")
+
+    # Model choice: if one model does not work, pick another one here.
+    model_choice = st.selectbox(
+        "Model",
+        [AUTO_OPTION] + GROQ_MODELS,
+        help="If a model stops working, choose a different one.",
+    )
 
 # Stop early with friendly instructions if something is missing.
 if uploaded_file is None:
@@ -243,6 +267,8 @@ if st.session_state.get("file_id") != file_id:
 for message in st.session_state["messages"]:
     with st.chat_message(message["role"]):
         st.markdown(message["content"])
+        if message.get("model"):
+            st.caption(f"Answered by: {message['model']}")
         if message["role"] == "assistant" and message.get("chunks"):
             show_chunks_expander(message["chunks"])
 
@@ -262,16 +288,19 @@ if question:
         with st.spinner("Searching the document and thinking..."):
             try:
                 retrieved = retrieve_chunks(question, index, chunks, k=TOP_K)
-                answer = ask_groq(api_key, question, retrieved)
+                answer, used_model = ask_groq(api_key, question, retrieved, model_choice)
             except Exception as error:
-                retrieved = []
-                answer = f"⚠️ Something went wrong: {error}\n\nCheck your API key and internet connection."
+                retrieved, used_model = [], None
+                answer = (f"⚠️ Something went wrong: {error}\n\n"
+                          "Check your API key and internet connection, or choose another model in the sidebar.")
 
         st.markdown(answer)
+        if used_model:
+            st.caption(f"Answered by: {used_model}")
         if retrieved:
             show_chunks_expander(retrieved)
 
     # Store the answer together with its chunks so the expander survives reruns.
     st.session_state["messages"].append(
-        {"role": "assistant", "content": answer, "chunks": retrieved}
+        {"role": "assistant", "content": answer, "chunks": retrieved, "model": used_model}
     )
